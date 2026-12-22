@@ -25,7 +25,7 @@ import spconv.pytorch as spconv
 from addict import Dict
 
 from .serialization import encode
-from .utils import offset2batch, batch2offset
+from .utils import offset2batch, batch2offset, coord2grid
 
 
 class Point(Dict):
@@ -76,13 +76,12 @@ class Point(Dict):
             # (adjust `grid_size` to what your want)
             assert {"grid_size", "coord"}.issubset(self.keys())
 
-            self["grid_coord"] = torch.div(
-                self.coord - self.coord.min(0)[0], self.grid_size, rounding_mode="trunc"
-            ).int()
+            self["grid_coord"] = coord2grid(self.coord, self.grid_size, self.batch)
 
         if depth is None:
-            # Adaptive measure the depth of serialization cube (length = 2 ^ depth)
-            depth = int(self.grid_coord.max() + 1).bit_length()
+            # Fixed, because the hilbert order changes with depth: measuring it on the batch would make a
+            # sample's order depend on its batch mates. GridPooling passes one less per stage.
+            depth = 16
         self["serialized_depth"] = depth
         # Maximum bit length for serialization code is 63 (int64)
         assert depth * 3 + len(self.offset).bit_length() <= 63
@@ -138,9 +137,7 @@ class Point(Dict):
             # dict(type="Copy", keys_dict={"grid_size": 0.01}),
             # (adjust `grid_size` to what your want)
             assert {"grid_size", "coord"}.issubset(self.keys())
-            self["grid_coord"] = torch.div(
-                self.coord - self.coord.min(0)[0], self.grid_size, rounding_mode="trunc"
-            ).int()
+            self["grid_coord"] = coord2grid(self.coord, self.grid_size, self.batch)
         if "sparse_shape" in self.keys():
             sparse_shape = self.sparse_shape
         else:

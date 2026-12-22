@@ -1,5 +1,6 @@
 import numpy as np
 import torch
+import torch_scatter
 
 @torch.no_grad()
 def offset2bincount(offset):
@@ -24,6 +25,15 @@ def offset2batch(offset):
 @torch.no_grad()
 def batch2offset(batch):
     return torch.cumsum(batch.bincount(), dim=0).long()
+
+
+@torch.no_grad()
+def coord2grid(coord, grid_size, batch):
+    """Voxel index of each point, counted from the minimum corner of its own sample (not of the batch)."""
+    origin = torch_scatter.scatter_min(coord, batch, dim=0)[0]
+    return torch.div(
+        coord - origin[batch], grid_size, rounding_mode="trunc"
+    ).int()
 
 
 def pad_tensors_wgrad(tensors, lens=None, value=0):

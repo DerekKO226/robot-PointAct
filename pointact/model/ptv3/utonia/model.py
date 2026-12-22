@@ -40,7 +40,7 @@ except ImportError:
 
 from .structure import Point
 from .module import PointSequential, PointModule
-from .utils import offset2bincount
+from .utils import offset2bincount, coord2grid
 
 MODELS = [
     "utonia",
@@ -501,11 +501,7 @@ class GridPooling(PointModule):
         if "grid_coord" in point.keys():
             grid_coord = point.grid_coord
         elif {"coord", "grid_size"}.issubset(point.keys()):
-            grid_coord = torch.div(
-                point.coord - point.coord.min(0)[0],
-                point.grid_size,
-                rounding_mode="trunc",
-            ).int()
+            grid_coord = coord2grid(point.coord, point.grid_size, point.batch)
         else:
             raise AssertionError(
                 "[gird_coord] or [coord, grid_size] should be include in the Point"
@@ -562,12 +558,15 @@ class GridPooling(PointModule):
             point_dict["pooling_parent"] = point
             point_dict["idx_ptr"] = idx_ptr
         order = point.order
+        depth = point.serialized_depth - 1
         point = Point(point_dict)
         if self.norm is not None:
             point = self.norm(point)
         if self.act is not None:
             point = self.act(point)
-        point.serialization(order=order, shuffle_orders=self.shuffle_orders)
+        point.serialization(
+            order=order, depth=depth, shuffle_orders=self.shuffle_orders
+        )
         point.sparsify()
         return point
 

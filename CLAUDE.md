@@ -25,6 +25,7 @@ All scripts are run from the repo root (they set `PYTHONPATH=$(pwd)`), inside th
 ```bash
 pixi install && pixi run build-cuda-ext   # set up env (build step only needed on aarch64)
 pixi run check-env
+pixi run python scripts/check_batch_consistency.py   # PTv3 output must not depend on batch mates (needs a GPU)
 
 # Lint / format (ruff config in pyproject.toml, line length 110)
 pixi run lint

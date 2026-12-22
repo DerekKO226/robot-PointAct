@@ -24,6 +24,7 @@ import os
 import random
 import numpy as np
 import torch
+import torch_scatter
 import torch.backends.cudnn as cudnn
 from datetime import datetime
 
@@ -51,6 +52,15 @@ def offset2batch(offset):
 @torch.no_grad()
 def batch2offset(batch):
     return torch.cumsum(batch.bincount(), dim=0).long()
+
+
+@torch.no_grad()
+def coord2grid(coord, grid_size, batch):
+    """Voxel index of each point, counted from the minimum corner of its own sample (not of the batch)."""
+    origin = torch_scatter.scatter_min(coord, batch, dim=0)[0]
+    return torch.div(
+        coord - origin[batch], grid_size, rounding_mode="trunc"
+    ).int()
 
 
 def gen_seq_masks(seq_lens, max_len=None):
