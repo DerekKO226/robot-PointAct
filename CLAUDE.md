@@ -16,7 +16,9 @@ CUDA extensions (spconv, torch-scatter, flash-attn): on linux-64 pixi installs p
 
 GB10 (sm_121) needs NVRTC >= 12.9. With 12.8, torch JIT kernels (such as an integer `prod()` in Qwen's `get_image_features`) fail with `nvrtc: error: invalid value for --gpu-architecture`. The aarch64 torch wheel bundles its own CUDA 12.8 libraries in `torch/lib`, so on linux-aarch64 pixi installs `nvidia-cuda-nvrtc-cu12==12.9.86` from PyPI and the activation env puts it first on `LD_LIBRARY_PATH`. **Run python through `pixi run` / `pixi shell`, not `.pixi/envs/default/bin/python` directly**, otherwise the 12.8 NVRTC gets loaded. The conda toolkit is also `cuda-version = 12.9.*` on aarch64. cumm links `libnvrtc-builtins.so.12.X` directly, so after any change to the conda CUDA version, rerun `pixi run build-cuda-ext spconv`.
 
-Training scripts set `TRANSFORMERS_OFFLINE=1` / `HF_DATASETS_OFFLINE=1`, so pretrained models (Qwen2.5-VL-3B, Concerto/Utonia `.pth`, `lerobot/pi0_base`) must already be downloaded. Paths in scripts assume `$SCRATCH/datasets/...` and data under `robot_data/...` relative to the repo root.
+**Tested platform: DGX Spark (linux-aarch64) only.** `pixi.lock` also covers `linux-64`, but those environments have never been run, so don't assume x86_64 results match.
+
+Training scripts set `TRANSFORMERS_OFFLINE=1` / `HF_DATASETS_OFFLINE=1`, so pretrained models (Qwen2.5-VL-3B, Concerto/Utonia `.pth`, `lerobot/pi0_base`) must already be downloaded. Paths in scripts assume `$SCRATCH/datasets/...` (inside pixi, `$SCRATCH` defaults to `~/scratch`) and data under `robot_data/...` relative to the repo root.
 
 ## Common commands
 
@@ -38,10 +40,20 @@ python data_prep/prepare_robot_state_action_stats.py --dataset_dirs <dir> --outp
 # Train (shell scripts wrap `accelerate launch scripts/train.py`; edit GPUS / batch size / paths inside)
 bash experiments/2_libero/train_pointact_concerto.sh experiments/2_libero/data_configs/data-libero-spatial-point-frontview.yaml
 bash experiments/10_rlbench/train_pointact_clf_concerto.sh
+# point-policy-bench mug_rack keyposes (dataset from that repo's `pixi run make-dataset --target_model=pointact`)
+pixi run bash experiments/14_mug_rack/train_pointact_clf_concerto.sh --train_dataset=<dataset dir> \
+    --checkpoint_output=<dir> [--enable_wandb --wandb-project=<name>]   # extra args go to scripts/train.py
 
 # Evaluate (starts run_server.py in the pointact env, then the simulator client in the sim env)
 bash experiments/2_libero/eval_libero.sh <spatial|object|goal|10> <expr-dir> <ckpt-step> <rot6d|euler> "--args.use_depth --args.delta_action"
 bash experiments/10_rlbench/eval_hybridvla_10tasks.sh <expr-dir> <ckpt-step> <seed> <rot-type> "--args.num_episodes 100"
+```
+
+```bash
+# Golden I/O regression check (LIBERO): record a reference checkpoint's queries, replay them open-loop through another
+bash experiments/2_libero/eval_libero.sh spatial <ref-expr-dir> <step> rot6d \
+    "--args.use_depth --args.delta_action --args.record_dir <golden-dir>"
+pixi run python scripts/replay_golden.py --args.golden_dir <golden-dir> --args.pretrained_path <ckpt> --args.out_dir <out>
 ```
 
 Eval scripts run the server with `pixi run python`. The LIBERO client runs with `pixi run -e libero python`, and RLBench uses `$HOME/miniconda3/envs/rlbench/bin/python`. Override them with `SERVER_PYTHON` / `CLIENT_PYTHON`. On linux-aarch64, torchcodec has no wheel, so LeRobot video decoding falls back to pyav (`lerobot_data_video_backend` defaults to `None`). There is no test suite in the repo (pytest is only listed as an optional dependency).
@@ -51,7 +63,7 @@ Eval scripts run the server with `pixi run python`. The LIBERO client runs with 
 ### Training pipeline
 - `scripts/train.py` is the single entry point for the Qwen-based models. `--model_class <Name>` is looked up in `scripts/train_registry.py` (`TRAIN_REGISTRY`), which maps it to a `TrainRecipe`: dotted paths for model class, config class, processor class, data-module function and trainer, plus a function that maps CLI args to config kwargs. **Adding a new model means adding a recipe here and an entry in `MODEL_MAP` in `scripts/run_server.py`.**
 - Pi0/Pi0.5 use a separate entry point, `scripts/train_pi.py` (with `pointact/data/dataset_pi.py`).
-- CLI args are the dataclass `pointact/train/pipeline_config.py::TrainPipelineConfig` (HF `TrainingArguments` + model/data fields such as `ptv3_*`, `chunk_size`, separate `merger_lr` / `vision_lr`, and `freeze_*` flags). `pointact/train/trainer.py::VLATrainer` is the HF Trainer subclass.
+- CLI args are the dataclass `pointact/train/pipeline_config.py::TrainPipelineConfig` (HF `TrainingArguments` + model/data fields such as `ptv3_*`, `chunk_size`, separate `merger_lr` / `vision_lr`, and `freeze_*` flags). `--enable_wandb` adds W&B to `report_to` and requires `--wandb_project`. `pointact/train/trainer.py::VLATrainer` is the HF Trainer subclass.
 - A fresh model is built from `--vlm-name-or-path` (Qwen2.5-VL loaded via the vendored `pointact/model/backbone/qwen2_5_vl`) and passed into the model as `vlm_backbone`. With `--model-name-or-path`, it resumes from a saved checkpoint instead.
 
 ### Data
@@ -68,10 +80,12 @@ Eval scripts run the server with `pixi run python`. The LIBERO client runs with 
 ### Server-client evaluation
 - `scripts/run_server.py` reads `architectures[0]` from the checkpoint's `config.json`, picks `(model_class, processor_class)` from `MODEL_MAP`, and serves it over ZMQ + msgpack (`pointact/utils/server_client.py`: `PolicyServer` / `PolicyClient`).
 - Simulator clients (`experiments/*/run_*_client.py`) use `pointact/robot_envs/<sim>_utils/` to build observations (RGB-D → point clouds) and send them with options such as `pred_rot_type` and `points_workspace`. The client's rotation type and workspace must match what the model was trained with.
+- Inference is stochastic: point subsampling (`np.random.choice`), flow-matching initial noise and PTv3 order shuffling (`torch.randperm`). The server reseeds every RNG only when the request options carry `request_seed`; the LIBERO client sends a per-query seed with `--args.seed_per_query` or `--args.record_dir`. `scripts/replay_golden.py` imports `Policy` from `run_server.py`, so changes to the server's inference path affect replay too. Replay the reference checkpoint with `--args.seed_offset 0` (should reproduce the golden actions) and `1` (shows the self-noise floor) before comparing models.
 
 ### Data conversion
 `data_prep/` converts raw simulator data to LeRobot v2.1 format with point clouds in LMDB (`rlbench_to_lerobot/`, `robocasa365_to_lerobot/`). Preprocessed LIBERO and RLBench data can be downloaded from the Hugging Face `cshizhe/*` datasets (see the per-benchmark READMEs).
 
 ## Notes
 - The top-level README links to `experiments/13_robocasa365`, but that directory is not in the repo. Only the data prep and `robot_envs/robocasa365_utils` exist.
+- The ruff `exclude` in `pyproject.toml` lists `pointact/qwen2_5_vl/*`, but the vendored Qwen code lives in `pointact/model/backbone/qwen2_5_vl`, so `pixi run lint` / `fmt` do run on it. Don't reformat vendored code as a side effect of an unrelated change.
 - Output dir and run name encode the hyperparameters (see the training scripts). Checkpoints are saved as `<output_dir>/checkpoint-<step>`, which is the layout the eval scripts expect.

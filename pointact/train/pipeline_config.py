@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import warnings
 from dataclasses import dataclass, field
 from typing import List
@@ -123,9 +124,21 @@ class TrainPipelineConfig(TrainingArguments):
     """experiment parameters"""
     # if output_dir is not specified, it will be set to {output_base}/{timestamp}-{run_name}
     output_base: str = field(default="outputs", metadata={"help": "Base directory for output."})
+    enable_wandb: bool = field(
+        default=False, metadata={"help": "Log to Weights & Biases; requires --wandb_project."}
+    )
+    wandb_project: str | None = field(
+        default=None, metadata={"help": "W&B project name (with --enable_wandb)."}
+    )
 
     def __post_init__(self):
         super().__post_init__()
+
+        if self.enable_wandb:
+            if not self.wandb_project:
+                raise ValueError("--enable_wandb requires --wandb_project=<project_name>")
+            os.environ["WANDB_PROJECT"] = self.wandb_project
+            self.report_to = [r for r in self.report_to if r not in ("none", "wandb")] + ["wandb"]
 
         """check validity"""
         if self.train_lerobot_only and self.train_mm_only:

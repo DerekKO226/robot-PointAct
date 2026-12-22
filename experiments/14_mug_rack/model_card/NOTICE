@@ -1,0 +1,10 @@
+Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) Alibaba Cloud. All Rights Reserved.
+
+The point encoder was initialized from Concerto (concerto_large) by Pointcept,
+https://huggingface.co/Pointcept/Concerto, licensed under CC BY-NC 4.0
+(https://creativecommons.org/licenses/by-nc/4.0/).
+
+Changes: these weights are a fine-tuned derivative of Qwen/Qwen2.5-VL-3B-Instruct and Concerto-large,
+trained as a PointAct policy on the point-policy-bench mug_rack keypose dataset. The Qwen2.5-VL-3B weights
+were frozen during training and are unchanged; the point encoder, action head and context projection were
+trained. See README.md for details.

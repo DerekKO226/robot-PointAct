@@ -151,14 +151,17 @@ class VLAEncDec3DBaseModel(PreTrainedModel, GenerationMixin, ABC):
     ) -> VLADualOutputWithPast:
         """multi-modal forward pass, including image, video, state, action, and language."""
 
-        inputs_embeds = self.embed_prefix(
-            input_ids,
-            inputs_embeds,
-            pixel_values,
-            pixel_values_videos,
-            image_grid_thw,
-            video_grid_thw,
-        )
+        # A fully frozen VLM gets no parameter gradients: don't build (and backprop through) its graph.
+        vlm_grad = torch.is_grad_enabled() and any(p.requires_grad for p in self.vlm_backbone.parameters())
+        with torch.set_grad_enabled(vlm_grad):
+            inputs_embeds = self.embed_prefix(
+                input_ids,
+                inputs_embeds,
+                pixel_values,
+                pixel_values_videos,
+                image_grid_thw,
+                video_grid_thw,
+            )
 
         if attention_mask is not None:
             attention_mask = attention_mask.to(inputs_embeds.device)
@@ -195,17 +198,18 @@ class VLAEncDec3DBaseModel(PreTrainedModel, GenerationMixin, ABC):
                 input_id_lens=input_id_lens,
             )
         else:
-            outputs = self.vlm_backbone.model(
-                position_ids=position_ids,
-                attention_mask=attention_mask,
-                past_key_values=past_key_values,
-                inputs_embeds=inputs_embeds,
-                use_cache=use_cache,
-                output_attentions=output_attentions,
-                output_hidden_states=output_hidden_states,
-                return_dict=True,
-                cache_position=cache_position,
-            )
+            with torch.set_grad_enabled(vlm_grad):
+                outputs = self.vlm_backbone.model(
+                    position_ids=position_ids,
+                    attention_mask=attention_mask,
+                    past_key_values=past_key_values,
+                    inputs_embeds=inputs_embeds,
+                    use_cache=use_cache,
+                    output_attentions=output_attentions,
+                    output_hidden_states=output_hidden_states,
+                    return_dict=True,
+                    cache_position=cache_position,
+                )
 
         hidden_states = outputs.last_hidden_state
 
@@ -213,7 +217,7 @@ class VLAEncDec3DBaseModel(PreTrainedModel, GenerationMixin, ABC):
         action_loss = None
         if actions is not None:
             action_loss = self.compute_action_loss(
-                points, npoints_in_batch, 
+                points, npoints_in_batch,
                 hidden_states, input_id_lens,
                 states, actions, action_is_pad,
             )
